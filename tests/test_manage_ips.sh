@@ -22,6 +22,9 @@ cat > "$FIXTURES/index.html" <<'EOF'
 <a href="SK.ipv6">SK</a>
 <a href="US.cidr">US</a>
 <a href="XX.cidr">XX</a>
+<a href="QQ.cidr">QQ</a>
+<a href="RR.cidr">RR</a>
+<a href="HH.cidr">HH</a>
 EOF
 
 cat > "$FIXTURES/ipset/CN" <<'EOF'
@@ -42,6 +45,21 @@ EOF
 
 cat > "$FIXTURES/ipset/XX" <<'EOF'
 add XX 192.0.2.0/24
+EOF
+
+cat > "$FIXTURES/ipset/QQ" <<'EOF'
+create QQ hash:net family inet hashsize 1024 maxelem 999999999
+add QQ 192.0.2.0/24
+EOF
+
+cat > "$FIXTURES/ipset/RR" <<'EOF'
+create RR hash:net family inet hashsize 1024 maxelem 10
+add RR not-a-cidr
+EOF
+
+cat > "$FIXTURES/ipset/HH" <<'EOF'
+create HH hash:net family inet hashsize 999999 maxelem 10
+add HH 192.0.2.0/24
 EOF
 
 cat > "$MOCK_BIN/curl" <<'EOF'
@@ -269,6 +287,28 @@ run_script $'XX\n1'
 [ "$STATUS" -ne 0 ] || fail "malformed list should fail"
 assert_output_contains "Unexpected ipset list format for XX"
 [ ! -e "$STATE/ipsets/iwik-XX" ] || fail "no set should be created"
+[ ! -e "$STATE/iptables.rules" ] || fail "no rules should be added"
+
+echo "test: excessive maxelem in the server header is capped"
+reset_state
+run_script $'QQ\n1'
+assert_eq "$STATUS" "0" "QQ should succeed"
+assert_contains "$STATE/ipsets/iwik-QQ" "create iwik-QQ hash:net family inet hashsize 1024 maxelem 1048577"
+
+echo "test: invalid CIDR data is rejected without creating a set"
+reset_state
+run_script $'RR\n1'
+[ "$STATUS" -ne 0 ] || fail "invalid CIDR should fail"
+assert_output_contains "Invalid CIDR in RR ipset"
+[ ! -e "$STATE/ipsets/iwik-RR" ] || fail "no set should be created"
+[ ! -e "$STATE/iptables.rules" ] || fail "no rules should be added"
+
+echo "test: excessive hashsize is rejected without creating a set"
+reset_state
+run_script $'HH\n1'
+[ "$STATUS" -ne 0 ] || fail "excessive hashsize should fail"
+assert_output_contains "Invalid or excessive hashsize in HH ipset header"
+[ ! -e "$STATE/ipsets/iwik-HH" ] || fail "no set should be created"
 [ ! -e "$STATE/iptables.rules" ] || fail "no rules should be added"
 
 echo "test: empty country input fails"

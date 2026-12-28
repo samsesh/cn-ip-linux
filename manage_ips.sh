@@ -31,20 +31,41 @@ load_set() {
     hashsize=$(sed -nE 's/.*hashsize ([0-9]+).*/\1/p' <<< "$header")
     file_maxelem=$(sed -nE 's/.*maxelem ([0-9]+).*/\1/p' <<< "$header")
     hashsize=${hashsize:-1024}
+    if [[ ! "$hashsize" =~ ^[0-9]+$ ]] || ((hashsize < 1 || hashsize > 65536)); then
+        echo "Invalid or excessive hashsize in $country ipset header." >&2
+        return 1
+    fi
     maxelem=$((count + 1024))
     if [[ "$file_maxelem" =~ ^[0-9]+$ ]] && ((file_maxelem > maxelem)); then
         maxelem=$file_maxelem
     fi
+    if ((maxelem > count + 1048576)); then
+        maxelem=$((count + 1048576))
+        echo "Untrusted maxelem in $country ipset header capped to $maxelem." >&2
+    fi
+
+    while IFS= read -r line; do
+        cidr="${line##* }"
+        if [[ ! "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]]; then
+            echo "Invalid CIDR in $country ipset: $cidr" >&2
+            return 1
+        fi
+    done < <(sed -nE "s/^add ${country} /add ${tmp_set} /p" "$file")
 
     ipset destroy "$tmp_set" 2>/dev/null || true
-    {
+    if ! {
         echo "create $tmp_set hash:net family inet hashsize $hashsize maxelem $maxelem"
         sed -nE "s/^add ${country} /add ${tmp_set} /p" "$file"
-    } | ipset restore
+    } | ipset restore; then
+        ipset destroy "$tmp_set" 2>/dev/null || true
+        echo "Failed to restore $tmp_set for $country; aborted before swap." >&2
+        return 1
+    fi
 }
 
 # Replace a country's set atomically and make sure it has exactly one rule.
 manage_country() {
+    trap 'ipset destroy "$tmp_set" 2>/dev/null || true' RETURN
     local country="$1" action="$2" file="$TMP_DIR/$1.ipset"
     local set_name="iwik-${country}" tmp_set="iwik-${country}-new"
     local target other count
@@ -63,14 +84,22 @@ manage_country() {
     load_set "$country" "$file" "$tmp_set"
 
     if ipset list -n "$set_name" >/dev/null 2>&1; then
-        ipset swap "$tmp_set" "$set_name"
-        ipset destroy "$tmp_set"
+        if ! ipset swap "$tmp_set" "$set_name"; then
+            ipset destroy "$tmp_set" 2>/dev/null || true
+            echo "Failed to swap $tmp_set into $set_name." >&2
+            return 1
+        fi
+        ipset destroy "$tmp_set" 2>/dev/null || true
     else
-        ipset rename "$tmp_set" "$set_name"
+        if ! ipset rename "$tmp_set" "$set_name"; then
+            ipset destroy "$tmp_set" 2>/dev/null || true
+            echo "Failed to rename $tmp_set to $set_name." >&2
+            return 1
+        fi
     fi
 
     while iptables -C INPUT -m set --match-set "$set_name" src -j "$other" 2>/dev/null; do
-        iptables -D INPUT -m set --match-set "$set_name" src -j "$other"
+        iptables -D INPUT -m set --match-set "$set_name" src -j "$other" 2>/dev/null || true
     done
     iptables -C INPUT -m set --match-set "$set_name" src -j "$target" 2>/dev/null \
         || iptables -A INPUT -m set --match-set "$set_name" src -j "$target"
