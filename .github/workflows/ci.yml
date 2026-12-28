@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [Localhost]
+  pull_request:
+    branches: [Localhost]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: bash -n manage_ips.sh tests/test_manage_ips.sh
+      - name: ShellCheck
+        run: shellcheck -S error manage_ips.sh tests/test_manage_ips.sh
+      - name: Run tests
+        run: bash tests/test_manage_ips.sh
